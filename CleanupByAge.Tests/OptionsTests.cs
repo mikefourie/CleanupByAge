@@ -7,7 +7,7 @@ public class OptionsTests
     {
         Options options = Parse("-p", "somepath");
 
-        Assert.Equal("somepath", options.Paths);
+        Assert.Equal(["somepath"], options.Paths);
         Assert.Equal(90, options.Days);
         Assert.False(options.DryRun);
         Assert.False(options.Verbose);
@@ -21,7 +21,7 @@ public class OptionsTests
     {
         Options options = Parse(args);
 
-        Assert.Equal("a,b", options.Paths);
+        Assert.Equal(["a,b"], options.Paths);
         Assert.Equal(30, options.Days);
         Assert.True(options.DryRun);
         Assert.True(options.Verbose);
@@ -29,9 +29,18 @@ public class OptionsTests
     }
 
     [Fact]
+    public void SeparatePaths_AreParsed()
+    {
+        Options options = Parse("-p", "a", "b c", "-d", "30");
+
+        Assert.Equal(["a", "b c"], options.Paths);
+        Assert.Equal(30, options.Days);
+    }
+
+    [Fact]
     public void NonNumericDays_IsRejected()
     {
-        using Parser parser = new (settings => settings.HelpWriter = null);
+        using Parser parser = new(settings => settings.HelpWriter = null);
 
         ParserResult<Options> result = parser.ParseArguments<Options>(["-p", "somepath", "-d", "abc"]);
 
@@ -40,7 +49,7 @@ public class OptionsTests
 
     private static Options Parse(params string[] args)
     {
-        using Parser parser = new (settings => settings.HelpWriter = null);
+        using Parser parser = new(settings => settings.HelpWriter = null);
         return Assert.IsType<Parsed<Options>>(parser.ParseArguments<Options>(args)).Value;
     }
 }

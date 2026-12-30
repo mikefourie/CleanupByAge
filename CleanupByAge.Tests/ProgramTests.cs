@@ -1,8 +1,9 @@
 namespace CleanupByAge.Tests;
 
+using System.Diagnostics;
 using System.Globalization;
 
-// Program.Main uses static state and the console, so keep every test that calls it in this
+// Program.Main writes to the console, which some tests capture, so keep every test that calls it in this
 // class: xUnit runs tests within a class sequentially.
 public sealed class ProgramTests : IDisposable
 {
@@ -34,6 +35,46 @@ public sealed class ProgramTests : IDisposable
         {
             CultureInfo.CurrentCulture = original;
         }
+    }
+
+    [Theory]
+    [InlineData(0, "0m 0s")]
+    [InlineData(59.9, "0m 59s")]
+    [InlineData(61, "1m 1s")]
+    [InlineData(5400, "90m 0s")]
+    public void FormatElapsed_UsesWholeMinutesAndSeconds(double seconds, string expected)
+    {
+        Assert.Equal(expected, Program.FormatElapsed(TimeSpan.FromSeconds(seconds)));
+    }
+
+    [Theory]
+    [InlineData("{0},{1}")]
+    [InlineData("{0}, {1}")]
+    [InlineData(" {0} , {1} ,")]
+    [InlineData("{0}", "{1}")]
+    [InlineData("{0},", "{1}")]
+    public void Main_AcceptsCommaOrSpaceSeparatedPaths(params string[] formats)
+    {
+        string first = this.CreateFile("first path/sub/old.txt", 100);
+        string second = this.CreateFile("second/sub/old.txt", 100);
+        string[] paths = [Path.Combine(this.root, "first path"), Path.Combine(this.root, "second")];
+
+        Assert.Equal(0, Program.Main(["-p", .. formats.Select(f => string.Format(CultureInfo.InvariantCulture, f, paths)), "-d", "30"]));
+
+        Assert.False(File.Exists(first));
+        Assert.False(File.Exists(second));
+    }
+
+    [Fact]
+    public void Main_AcceptsPathContainingComma()
+    {
+        string wanted = this.CreateFile("a,b/sub/old.txt", 100);
+        string unrelated = this.CreateFile("a/sub/old.txt", 100);
+
+        Assert.Equal(0, Program.Main(["-p", Path.Combine(this.root, "a,b"), "-d", "30"]));
+
+        Assert.False(File.Exists(wanted));
+        Assert.True(File.Exists(unrelated));
     }
 
     [Fact]
@@ -116,6 +157,7 @@ public sealed class ProgramTests : IDisposable
     [Theory]
     [InlineData(1)]
     [InlineData(1, "-p")]
+    [InlineData(1, "-p", ",")]
     [InlineData(1, "-p", "somepath", "-d", "abc")]
     [InlineData(0, "--help")]
     [InlineData(0, "--version")]
@@ -148,14 +190,133 @@ public sealed class ProgramTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("2147483647")]
+    public void Main_RejectsDaysOutOfRange(string days)
+    {
+        string newFile = this.CreateFile("sub/new.txt", 0);
+
+        Assert.Equal(1, Program.Main(["-p", this.root, "-d", days]));
+
+        Assert.True(File.Exists(newFile));
+    }
+
+    [Theory]
+    [InlineData("scan/link")]
+    [InlineData("scan/sub/link")]
+    public void Main_DoesNotFollowOrRemoveDirectoryLinks(string link)
+    {
+        string outsideFile = this.CreateFile("outside/sub/old.txt", 100);
+        string linkPath = Path.Combine(this.root, link);
+        Directory.CreateDirectory(Path.GetDirectoryName(linkPath)!);
+        CreateDirectoryLink(linkPath, Path.Combine(this.root, "outside"));
+
+        Assert.Equal(0, Program.Main(["-p", Path.Combine(this.root, "scan"), "-d", "30"]));
+
+        Assert.True(File.Exists(outsideFile));
+        Assert.True(Directory.Exists(linkPath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Main_ContinuesAfterFailedDelete_AndReportsIt(bool multiThread)
+    {
+        string blocked = this.CreateFile("path1/a/blocked/old.txt", 100);
+        string sameTree = this.CreateFile("path1/a/other/old.txt", 100);
+        string laterTree = this.CreateFile("path1/b/old.txt", 100);
+        string laterPath = this.CreateFile("path2/a/old.txt", 100);
+        string paths = $"{Path.Combine(this.root, "path1")},{Path.Combine(this.root, "path2")}";
+        string[] args = ["-p", paths, "-d", "30"];
+        int exitCode = 0;
+        string output;
+
+        SetDeletable(blocked, false);
+        try
+        {
+            output = RunAndCaptureOutput(code => exitCode = code, multiThread ? [.. args, "-m"] : args);
+        }
+        finally
+        {
+            SetDeletable(blocked, true);
+        }
+
+        Assert.True(File.Exists(blocked));
+        Assert.False(File.Exists(sameTree));
+        Assert.False(File.Exists(laterTree));
+        Assert.False(File.Exists(laterPath));
+        Assert.Equal(2, exitCode);
+        Assert.Contains("dircount 1, filecount 3, space 21B.", output);
+        Assert.Contains("Errors: 1", output);
+    }
+
+    [Fact]
+    public void Main_ReturnsFailure_WhenPathIsMissing()
+    {
+        Assert.Equal(2, Program.Main(["-p", Path.Combine(this.root, "missing")]));
+    }
+
+    [Fact]
+    public void Main_RemovesNestedEmptyDirectoriesInOneRun()
+    {
+        this.CreateFile("sub/a/b/c/old.txt", 100);
+        string[] args = ["-p", this.root, "-d", "30"];
+
+        string dryRun = RunAndCaptureOutput([.. args, "-f"]);
+        Assert.True(Directory.Exists(Path.Combine(this.root, "sub", "a", "b", "c")));
+        string realRun = RunAndCaptureOutput(args);
+
+        Assert.False(Directory.Exists(Path.Combine(this.root, "sub", "a")));
+        Assert.True(Directory.Exists(Path.Combine(this.root, "sub")));
+        Assert.Contains("dircount 3, filecount 1, space 7B.", dryRun);
+        Assert.Contains("dircount 3, filecount 1, space 7B.", realRun);
+    }
+
+    private static void CreateDirectoryLink(string link, string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return;
+        }
+
+        // Symbolic links need elevation on Windows; junctions do not.
+        ProcessStartInfo startInfo = new("cmd.exe", $"/c mklink /J \"{Path.GetFullPath(link)}\" \"{Path.GetFullPath(target)}\"")
+        {
+            RedirectStandardOutput = true,
+        };
+        using Process process = Process.Start(startInfo)!;
+        process.WaitForExit();
+        Assert.Equal(0, process.ExitCode);
+    }
+
+    private static void SetDeletable(string file, bool deletable)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.SetAttributes(file, deletable ? FileAttributes.Normal : FileAttributes.ReadOnly);
+            return;
+        }
+
+        // On Unix, deleting a file needs write access to its directory.
+        UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserExecute;
+        File.SetUnixFileMode(Path.GetDirectoryName(file)!, deletable ? mode | UnixFileMode.UserWrite : mode);
+    }
+
     private static string RunAndCaptureOutput(params string[] args)
     {
+        return RunAndCaptureOutput(_ => { }, args);
+    }
+
+    private static string RunAndCaptureOutput(Action<int> onExit, params string[] args)
+    {
         TextWriter original = Console.Out;
-        using StringWriter output = new ();
+        using StringWriter output = new();
         try
         {
             Console.SetOut(output);
-            Program.Main(args);
+            onExit(Program.Main(args));
         }
         finally
         {
