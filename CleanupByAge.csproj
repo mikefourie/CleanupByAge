@@ -2,9 +2,15 @@
 
 	<PropertyGroup>
 		<OutputType>Exe</OutputType>
-		<TargetFramework>net8.0</TargetFramework>
+		<TargetFramework>net11.0</TargetFramework>
 		<ImplicitUsings>enable</ImplicitUsings>
+		<!-- The test project lives in a subfolder, so keep its files out of this project's default globs. -->
+		<DefaultItemExcludes>$(DefaultItemExcludes);CleanupByAge.Tests/**</DefaultItemExcludes>
 	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="CleanupByAge.Tests" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<PackageReference Include="CommandLineParser" Version="2.9.1" />

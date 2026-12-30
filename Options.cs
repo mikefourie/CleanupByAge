@@ -2,7 +2,7 @@
 
 public class Options
 {
-    [Option('p', "paths", Required = false, HelpText = "Set the paths to process. Comma separated.")]
+    [Option('p', "paths", Required = true, HelpText = "Set the paths to process. Comma separated.")]
     public string Paths { get; set; }
 
     [Option('d', "days", Required = false, HelpText = "Set the age of files to remove. Uses Last Write Time.", Default = 90)]

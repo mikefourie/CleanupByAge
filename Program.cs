@@ -4,14 +4,17 @@ public class Program
 {
     private static Options programOptions = new ();
 
-    public static void Main(string[] args)
+    public static int Main(string[] args)
     {
         DateTime start = DateTime.Now;
-        Parser.Default.ParseArguments<Options>(args)
-                    .WithParsed(o =>
-                    {
-                        programOptions = o;
-                    });
+        ParserResult<Options> result = Parser.Default.ParseArguments<Options>(args);
+        if (result.Tag == ParserResultType.NotParsed)
+        {
+            // The parser has already written the help, version or error text.
+            return result.Errors.All(e => e.StopsProcessing) ? 0 : 1;
+        }
+
+        programOptions = result.Value;
 
         int days = programOptions.Days;
         string[] paths = programOptions.Paths.Split(",", StringSplitOptions.RemoveEmptyEntries);
@@ -77,11 +80,11 @@ public class Program
                         foreach (string file in Directory.EnumerateFiles(rootdirdirectory, "*.*", SearchOption.AllDirectories).Where(path => File.GetLastWriteTime(path) < DateTime.Now.AddDays(-days)).ToList())
                         {
                             FileInfo f = new (file);
-                            length += f.Length;
-                            filecount++;
+                            Interlocked.Add(ref length, f.Length);
+                            int fileNumber = Interlocked.Increment(ref filecount);
                             if (programOptions.Verbose)
                             {
-                                Console.WriteLine($"{filecount} {file} {f.LastWriteTime} {BytesToString(f.Length)}");
+                                Console.WriteLine($"{fileNumber} {file} {f.LastWriteTime} {BytesToString(f.Length)}");
                             }
 
                             if (!programOptions.DryRun)
@@ -92,7 +95,7 @@ public class Program
 
                         foreach (string directory in Directory.GetDirectories(rootdirdirectory, "*.*", SearchOption.AllDirectories).Where(d => Directory.GetFiles(d).Length == 0 && Directory.GetDirectories(d).Length == 0))
                         {
-                            Console.WriteLine($"{dircount++} {directory}");
+                            Console.WriteLine($"{Interlocked.Increment(ref dircount) - 1} {directory}");
                             if (!programOptions.DryRun)
                             {
                                 Directory.Delete(directory, false);
@@ -108,9 +111,11 @@ public class Program
             TimeSpan t = DateTime.Now - start;
             Console.WriteLine($"dircount {--dircount}, filecount {--filecount}, space {BytesToString(length)}. {t.TotalMinutes}m: {t.Seconds}s");
         }
+
+        return 0;
     }
 
-    private static string BytesToString(long byteCount)
+    internal static string BytesToString(long byteCount)
     {
         string[] suf = { "B", "KB", "MB", "GB", "TB", "PB", "EB" };
         if (byteCount == 0)
